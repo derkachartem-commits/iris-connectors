@@ -1,0 +1,186 @@
+# Установка коннекторов без Docker
+
+Все три коннектора — обычные Python-сервисы. Docker нужен только для самого IRIS.
+Коннекторы ставятся на тот же хост, где крутится IRIS, и ходят к нему на `127.0.0.1:8446`.
+
+Раскладка по умолчанию:
+
+```
+/opt/iris/connectors/
+├── kdp/     KDP (Kaspersky DDoS Protection)  — uvicorn, порт 127.0.0.1:8088
+├── mdr/     Kaspersky MDR                    — демон, цикл 180 с
+└── kuma/    Kaspersky KUMA                   — oneshot + таймер, каждые 2 мин
+```
+
+Если хочется держать внутри `/opt/iris-web/connectors` — можно, но не кладите туда
+`docker-compose.yml` и не монтируйте каталог в контейнеры: Docker подхватит и создаст мусор.
+
+Общие требования: `python3` (3.10+), `python3-venv`, systemd, доступ по HTTPS к IRIS
+(самоподписанный сертификат — поэтому в конфигах `verify: false`).
+
+```bash
+apt-get install -y python3 python3-venv
+```
+
+Ключ API IRIS (это **не** пароль пользователя):
+
+```bash
+docker exec -it iris_db psql -U postgres -d iris_db \
+  -c "select api_key from \"user\" where \"user\"='administrator';"
+```
+
+---
+
+## KDP (kdp/)
+
+Long-running сервис на uvicorn: опрашивает KDP API, заводит алерты в IRIS, поднимает
+локальный дашборд на `127.0.0.1:8088`.
+
+```bash
+mkdir -p /opt/iris/connectors/kdp
+# скопировать сюда содержимое kdp/ из репозитория:
+#   kdp_iris_sync/  config.example.json  requirements.txt  deploy/  README.md
+
+cd /opt/iris/connectors/kdp
+python3 -m venv .venv
+.venv/bin/pip install -U pip
+.venv/bin/pip install -r requirements.txt
+
+cp config.example.json config.json
+chmod 600 config.json
+```
+
+В `config.json` заполнить:
+
+* `iris.api_url` — `https://127.0.0.1:8446`, `iris.api_key` — ключ administrator, `iris.verify: false`
+* `kdp.api_url` — `https://portal.kdp.global/api`, `kdp.token` — токен кабинета
+* для `portal.kdp.global`: `attacks_method: "POST"`, `anomalies_method: "GET"`
+* `kdp.poll_interval_seconds` — период опроса (60 по умолчанию)
+
+Юнит:
+
+```bash
+cp deploy/kdp-iris-sync.service /etc/systemd/system/
+# поправить WorkingDirectory и ExecStart, если каталог другой
+systemctl daemon-reload
+systemctl enable --now kdp-iris-sync
+```
+
+Проверка:
+
+```bash
+systemctl status kdp-iris-sync --no-pager
+curl -s http://127.0.0.1:8088/healthz | head -c 400   # pull.last_success / pull.last_error
+journalctl -u kdp-iris-sync -n 50 --no-pager
+```
+
+Дашборд слушает только localhost — открывать через туннель:
+`ssh -L 8088:127.0.0.1:8088 root@<iris-host>`, затем `http://127.0.0.1:8088/`.
+
+---
+
+## MDR (mdr/)
+
+Демон: тянет инциденты из Kaspersky MDR SaaS по API, заводит алерты в IRIS. Работает
+циклом с интервалом из конфига (180 с), состояние и токены — в `state/`.
+
+```bash
+mkdir -p /opt/mdr-iris-sync
+# скопировать содержимое mdr/ из репозитория
+
+cd /opt/mdr-iris-sync
+python3 -m venv .venv
+.venv/bin/pip install -U pip
+.venv/bin/pip install -r requirements.txt
+
+cp config.example.json config.json
+chmod 600 config.json
+```
+
+В `config.json` обязательно: `mdr.client_id`, `mdr.refresh_token`, `iris.api_url`,
+`iris.api_key`. Токен MDR генерируется в MDR Web Console → Settings → API.
+
+Юнит уже лежит в `deploy/mdr-iris-sync.service`:
+
+```bash
+cp deploy/mdr-iris-sync.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now mdr-iris-sync
+```
+
+Если в юните указан `User=mdr-sync`, а такого пользователя нет — либо создайте его,
+либо уберите строку (иначе будет `status=217/USER`).
+
+Проверка:
+
+```bash
+systemctl status mdr-iris-sync --no-pager
+tail -50 /opt/mdr-iris-sync/logs/mdr-iris-sync.log
+sqlite3 /opt/mdr-iris-sync/state/sync.db "select count(*) from incidents;"
+```
+
+Разовый прогон в отладке (сервис на время остановить):
+
+```bash
+systemctl stop mdr-iris-sync
+.venv/bin/python -m mdr_iris_sync --config config.json --once --log-level DEBUG
+systemctl start mdr-iris-sync
+```
+
+Если в логе `session/confirm HTTP 409: Already changed` — refresh-токен уже был использован
+другой сессией: сгенерировать новый в консоли, прописать в `config.json`, удалить
+`state/mdr_tokens.json`, перезапустить сервис.
+
+---
+
+## KUMA (kuma/)
+
+Скрипт по таймеру: забирает алерты из Kaspersky KUMA, заводит их в IRIS. Состояние —
+файл со списком отправленных ID (чтобы не дублировать).
+
+```bash
+mkdir -p /opt/iris/connectors/kuma
+# скопировать содержимое kuma/ из репозитория
+
+cd /opt/iris/connectors/kuma
+python3 -m venv .venv
+.venv/bin/pip install -U pip
+.venv/bin/pip install -r requirements.txt
+
+cp config.example.json config.json
+chmod 600 config.json
+```
+
+Заполнить `kuma.base_url`, `kuma.token`, `kuma.ui_url_template`, `iris.base_url`,
+`iris.api_key`. Путь к состоянию — `state_file`.
+
+Проверить маппинг severity на живой KUMA, ничего не отправляя в IRIS:
+
+```bash
+.venv/bin/python k_to_iris.py --debug-severity
+```
+
+Установка таймера (каждые 2 минуты):
+
+```bash
+cp deploy/kuma-to-iris.service deploy/kuma-to-iris.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now kuma-to-iris.timer
+systemctl start kuma-to-iris.service        # разовый прогон
+journalctl -u kuma-to-iris.service -n 50 --no-pager
+```
+
+---
+
+## Общее
+
+* Каталог `config.json` — всегда `chmod 600`; `.env`-вариант не нужен, коннекторы читают JSON.
+* Секретов в репозитории нет: только `config.example.json` с плейсхолдерами.
+* Проверка связки с IRIS вручную:
+
+```bash
+curl -sk -H "Authorization: Bearer <api_key>" https://127.0.0.1:8446/api/v2/cases | head -c 200
+```
+
+* Обновление коннектора = заменить файлы пакета, `pip install -r requirements.txt` при смене
+зависимостей, `systemctl restart <unit>`. Каталоги `state/` и `logs/` при этом не трогаются.
