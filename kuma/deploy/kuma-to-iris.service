@@ -1,0 +1,10 @@
+[Unit]
+Description=KUMA to IRIS alerts connector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=KUMA_CONNECTOR_CONFIG=/opt/iris/connectors/kuma/config.json
+ExecStart=/usr/bin/python3 /opt/iris/connectors/kuma/k_to_iris.py
+StateDirectory=kuma-to-iris

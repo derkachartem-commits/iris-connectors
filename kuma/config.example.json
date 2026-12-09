@@ -1,0 +1,16 @@
+{
+  "kuma": {
+    "base_url": "https://kumacore.example.local:7223",
+    "token": "PUT_KUMA_API_TOKEN_HERE",
+    "ui_url_template": "https://kumacore.example.local:7220/alerts/{id}"
+  },
+  "iris": {
+    "base_url": "https://iris.example.local:8446",
+    "api_key": "PUT_IRIS_API_KEY_HERE",
+    "customer_id": 1
+  },
+  "state_file": "/var/lib/kuma-to-iris/sent_alerts.json",
+  "lookback_hours": 1,
+  "verify_ssl": false,
+  "http_timeout": 30
+}

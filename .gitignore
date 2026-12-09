@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+config.json
+*.log
+state/
+sent_alerts.json
+.venv/

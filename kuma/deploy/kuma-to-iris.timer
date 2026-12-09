@@ -1,0 +1,11 @@
+[Unit]
+Description=Run KUMA to IRIS connector every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+Unit=kuma-to-iris.service
+
+[Install]
+WantedBy=timers.target
