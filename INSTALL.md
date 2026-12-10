@@ -259,3 +259,28 @@ sqlite3 /opt/mdr-iris-sync/state/sync.db \
 
 * `status sync: incident ... MDR=closed -> IRIS alert #N / case #M`
 * `comment sync: ... comments_mdr_to_iris / comments_iris_to_mdr` в итогах цикла
+
+### Куда попадают комментарии: алерт или кейс
+
+Комментарии в IRIS живут на двух объектах — `/api/v2/alerts/<id>/comments` и
+`/api/v2/cases/<id>/comments`. Куда пишет коннектор, определяет
+`iris.comments_object`:
+
+| значение | поведение |
+|---|---|
+| `auto` (по умолчанию) | сначала кейс, если `case_id` есть в state; если API кейса отвечает 404/405 — фолбэк на алерт |
+| `case` | только кейс; если кейса нет — алерт |
+| `alert` | всегда алерт |
+
+Если комментарии видны на **алерте**, а не на кейсе, причин три:
+
+1. `iris.comments_object` стоит `alert` — поставить `auto` или `case`.
+2. На момент синхронизации у инцидента ещё не было `case_id` (кейс не создавался) — тогда
+   кандидатов, кроме алерта, не было. Проверка:
+   `sqlite3 state/sync.db "select incident_id, alert_id, case_id from incidents where case_id is null;"`
+3. API кейса в вашей сборке IRIS отвечает 404/405 — в логе появится
+   `comment sync: cases comments unavailable for #N; trying fallback` (теперь это WARNING).
+
+Начиная с версии, где кейс создаётся автоматически, новые инциденты сразу получают `case_id`,
+и комментарии идут в кейс. Старые записи, у которых в state `case_id` пуст, продолжат писать
+в алерт до следующей обработки инцидента.

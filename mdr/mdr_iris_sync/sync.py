@@ -731,7 +731,7 @@ class Syncer:
                 return object_type, int(object_id), comments
             except IrisApiError as exc:
                 if mode == "auto" and exc.status_code in (404, 405):
-                    self.log.info(
+                    self.log.warning(
                         "comment sync: %s comments unavailable for #%s; trying fallback",
                         object_type,
                         object_id,
