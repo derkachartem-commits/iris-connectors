@@ -184,3 +184,45 @@ curl -sk -H "Authorization: Bearer <api_key>" https://127.0.0.1:8446/api/v2/case
 
 * Обновление коннектора = заменить файлы пакета, `pip install -r requirements.txt` при смене
 зависимостей, `systemctl restart <unit>`. Каталоги `state/` и `logs/` при этом не трогаются.
+
+---
+
+## MDR: автоматическое создание кейсов из алертов
+
+По умолчанию коннектор создаёт только **алерты**, кейсы не заводит — это защита, чтобы
+автоматика не плодила кейсы на стенде. Включается в `config.json`:
+
+```json
+"safety": {
+  "allow_alert_creation": true,
+  "allow_case_creation": true,
+  "allow_status_changes": false,
+  "allow_comments": false
+},
+"mapping": {
+  "mode": "escalate"
+}
+```
+
+* `mode: "escalate"` — на каждый алерт создаётся свой кейс (`iris.escalate_alert`).
+* `mode: "merge"` — алерт привязывается к существующему кейсу; тогда обязателен
+  `merge_target_case_id` или `merge_target_by_tenant`, иначе цикл упадёт с
+  «cannot merge incident ... no target case configured».
+* `iris.classification_id` — классификация кейса, `iris.case_status_id` — стартовый статус.
+* Шаблон кейса: `mapping.case_template_id` или правила `mapping.case_template_rules`
+  (по умолчанию выбирается по тенанту/приоритету); если шаблон не найден — кейс создаётся без него.
+
+После правки — `systemctl restart mdr-iris-sync`.
+
+Важно: кейс создаётся в момент обработки инцидента (новый или обновлённый в MDR). Уже
+залитые ранее алерты сами не «доэскалируются», пока инцидент не обновится на стороне MDR.
+Проверить, у кого кейса нет:
+
+```bash
+sqlite3 /opt/mdr-iris-sync/state/sync.db \
+  "select incident_id, alert_id, case_id from incidents where case_id is null or case_id = 0;"
+```
+
+В логе успешная эскалация видна как `incident ... linked to IRIS case #N`, в итогах цикла —
+`cases_created`. При выключенной политике в логе будет
+`case creation disabled by safety policy (safety.allow_case_creation=false)`.
