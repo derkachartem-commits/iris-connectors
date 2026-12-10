@@ -226,3 +226,36 @@ sqlite3 /opt/mdr-iris-sync/state/sync.db \
 В логе успешная эскалация видна как `incident ... linked to IRIS case #N`, в итогах цикла —
 `cases_created`. При выключенной политике в логе будет
 `case creation disabled by safety policy (safety.allow_case_creation=false)`.
+
+### Комментарии и закрытие: что включается отдельно
+
+Автокейсы — это только создание. Синхронизация **комментариев** и **закрытие** алертов/кейсов
+управляются двумя другими флагами и по умолчанию **выключены**:
+
+```json
+"safety": {
+  "allow_alert_creation": true,
+  "allow_case_creation": true,
+  "allow_status_changes": true,
+  "allow_comments": true
+}
+```
+
+* `allow_comments` — двусторонняя синхронизация комментариев: MDR → IRIS и IRIS → MDR.
+  Игнорируемые авторы — `mdr.ignore_comment_authors` и `iris.ignore_comment_authors`,
+  лимит обрабатываемых за цикл — `mapping.max_comments_per_cycle` (100).
+  Без флага в логе: `comment sync disabled (safety.allow_comments=false)`.
+* `allow_status_changes` — синхронизация статусов в обе стороны. Когда MDR закрывает
+  инцидент (`closed`/`resolved`), IRIS-алерт переводится в `iris.closed_alert_status_id` (6),
+  а кейс — в `iris.closed_case_status_id` (3). Обратное направление тоже работает:
+  закрытие в IRIS уходит в MDR. Конфликты решает `mapping.conflict_policy`:
+  `mdr_wins` (по умолчанию), `iris_wins` или `last_write`.
+  Без флага в логе: `status sync disabled (safety.allow_status_changes=false)`.
+
+Почему они не включены «по умолчанию»: закрытие кейса — необратимое действие в чужой системе,
+и включать его без явного решения владельца стенда неправильно. Включаются двумя строками выше.
+
+Проверка после включения (`journalctl -u mdr-iris-sync -f`):
+
+* `status sync: incident ... MDR=closed -> IRIS alert #N / case #M`
+* `comment sync: ... comments_mdr_to_iris / comments_iris_to_mdr` в итогах цикла
