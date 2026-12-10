@@ -10,7 +10,7 @@
 
   "safety": {
     "allow_alert_creation": true,
-    "allow_case_creation": false,
+    "allow_case_creation": true,
     "allow_status_changes": false,
     "allow_comments": false
   },

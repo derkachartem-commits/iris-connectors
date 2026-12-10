@@ -20,7 +20,9 @@ DEFAULTS: Dict[str, Any] = {
     "state_db": "state/sync.db",
     "safety": {
         "allow_alert_creation": True,
-        "allow_case_creation": False,
+        # Кейс из алерта MDR создаётся автоматически: включено по умолчанию.
+        # Отключается явным allow_case_creation=false в config.json.
+        "allow_case_creation": True,
         "allow_status_changes": False,
         "allow_comments": False,
     },
