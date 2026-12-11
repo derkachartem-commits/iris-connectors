@@ -284,3 +284,37 @@ sqlite3 /opt/mdr-iris-sync/state/sync.db \
 Начиная с версии, где кейс создаётся автоматически, новые инциденты сразу получают `case_id`,
 и комментарии идут в кейс. Старые записи, у которых в state `case_id` пуст, продолжат писать
 в алерт до следующей обработки инцидента.
+
+### Если IRIS отвечает 400 при эскалации алерта в кейс
+
+Симптом в логе коннектора:
+
+    ingest: failed to import MDR incident <id>
+    IrisApiError: POST /api/v2/alerts/escalate/<alert_id> HTTP 400:
+    {"message": "Failed to create case from alert"}
+
+Алерт в IRIS уже создан, не создаётся именно кейс, и коннектор повторяет инцидент
+каждый цикл. Причины (по коду IRIS):
+
+* в конфиге задан `mapping.case_template_id`, которого нет на этом стенде
+  (нумерация шаблонов на разных инсталляциях разная);
+* у пользователя из `iris.api_key` нет доступа к клиенту алерта — тогда ответ
+  другой: `User not entitled to escalate alerts for the client`;
+* на стороне IRIS падает создание кейса (нет состояния `Open`, битые поля алерта).
+
+С версии, где появился этот раздел, коннектор сам повторяет эскалацию без
+`case_template_id`, если IRIS ответил именно `Failed to create case from alert`
+(в логе будет WARNING `escalate: IRIS refused case creation ... retrying without
+case_template_id`). Если после повтора кейс всё равно не создаётся — смотреть
+трейсбек IRIS:
+
+    docker logs --since 15m iris_app 2>&1 | grep -A40 "alerts/escalate" | tail -60
+
+и проверить клиента алерта:
+
+    curl -s -H "Authorization: Bearer <api_key>" https://<iris>/api/v2/alerts/<alert_id> \
+      | python3 -m json.tool | grep -i customer
+
+Дополнительно: сообщение `comment sync: cases comments unavailable for #N; trying
+fallback` означает, что в этой сборке IRIS нет API комментариев кейса
+(`/api/v2/cases/<id>/comments`), и комментарии будут писаться в алерт.

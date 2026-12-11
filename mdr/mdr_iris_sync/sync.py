@@ -412,9 +412,7 @@ class Syncer:
             )
             case_id = target_case_id
         else:
-            case_data = self.iris.escalate_alert(
-                int(alert_id), mapping.build_escalation_payload(incident, self.cfg)
-            )
+            case_data = self._escalate_to_case(int(alert_id), incident)
             case_id = case_id_from_response(case_data)
             if case_id is None:
                 raise RuntimeError(
@@ -436,6 +434,37 @@ class Syncer:
             iris_case_status_id=_case_status_id(case),
         )
         self.log.info("incident %s linked to IRIS case #%s", incident_id, case_id)
+
+    def _escalate_to_case(self, alert_id: int, incident: Dict[str, Any]) -> Dict[str, Any]:
+        """Escalate an alert into a case, retrying once without a case template.
+
+        IRIS rejects the escalation with HTTP 400 "Failed to create case from alert"
+        when the case cannot be built. On many installations the reason is a
+        case_template_id that exists in the connector config but not on that IRIS
+        (template numbering differs between stands). The alert stays intact in that
+        case, so a second attempt without the template is safe: the case is created
+        without any template applied.
+        """
+        payload = mapping.build_escalation_payload(incident, self.cfg)
+        try:
+            return self.iris.escalate_alert(alert_id, payload)
+        except IrisApiError as exc:
+            template_id = payload.get("case_template_id")
+            reusable = (
+                exc.status_code == 400
+                and "Failed to create case from alert" in (exc.body or "")
+                and template_id is not None
+            )
+            if not reusable:
+                raise
+            self.log.warning(
+                "escalate: IRIS refused case creation for alert #%s with template %s; "
+                "retrying without case_template_id",
+                alert_id,
+                template_id,
+            )
+            payload.pop("case_template_id", None)
+            return self.iris.escalate_alert(alert_id, payload)
 
     # ------------------------------------------------------------- statuses
     def _sync_statuses(self) -> None:
