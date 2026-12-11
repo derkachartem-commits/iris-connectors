@@ -436,26 +436,27 @@ class Syncer:
         self.log.info("incident %s linked to IRIS case #%s", incident_id, case_id)
 
     def _escalate_to_case(self, alert_id: int, incident: Dict[str, Any]) -> Dict[str, Any]:
-        """Escalate an alert into a case, retrying once without a case template.
+        """Escalate an alert into a case, with diagnostics and a template retry.
 
-        IRIS rejects the escalation with HTTP 400 "Failed to create case from alert"
-        when the case cannot be built. On many installations the reason is a
-        case_template_id that exists in the connector config but not on that IRIS
-        (template numbering differs between stands). The alert stays intact in that
-        case, so a second attempt without the template is safe: the case is created
-        without any template applied.
+        IRIS answers HTTP 400 "Failed to create case from alert" when it cannot build
+        the case. That message alone says nothing about the cause, so the alert fields
+        IRIS copies into the case are logged before failing. If the escalation was
+        sent with a case_template_id, the call is retried once without it: template
+        ids differ between installations and a missing template is a common cause.
         """
         payload = mapping.build_escalation_payload(incident, self.cfg)
         try:
             return self.iris.escalate_alert(alert_id, payload)
         except IrisApiError as exc:
-            template_id = payload.get("case_template_id")
-            reusable = (
+            refused = (
                 exc.status_code == 400
                 and "Failed to create case from alert" in (exc.body or "")
-                and template_id is not None
             )
-            if not reusable:
+            if not refused:
+                raise
+            self._log_escalation_context(alert_id)
+            template_id = payload.get("case_template_id")
+            if template_id is None:
                 raise
             self.log.warning(
                 "escalate: IRIS refused case creation for alert #%s with template %s; "
@@ -465,6 +466,23 @@ class Syncer:
             )
             payload.pop("case_template_id", None)
             return self.iris.escalate_alert(alert_id, payload)
+
+    def _log_escalation_context(self, alert_id: int) -> None:
+        """Log the alert fields IRIS copies into a case when escalating."""
+        try:
+            alert = self.iris.get_alert(alert_id)
+        except Exception:  # noqa: BLE001
+            self.log.exception("escalate: cannot read alert #%s for diagnostics", alert_id)
+            return
+        self.log.error(
+            "escalate: alert #%s customer=%s classification=%s severity=%s status=%s title=%r",
+            alert_id,
+            alert.get("alert_customer_id"),
+            alert.get("alert_classification_id"),
+            alert.get("alert_severity_id"),
+            alert.get("alert_status_id"),
+            alert.get("alert_title"),
+        )
 
     # ------------------------------------------------------------- statuses
     def _sync_statuses(self) -> None:
